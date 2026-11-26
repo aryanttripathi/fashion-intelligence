@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fashion Intelligence — Demo Console</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --border: #2a2e38; --text: #e6e8ec;
+    --muted: #8b90a0; --accent: #6ea8fe; --good: #3ecf8e; --bad: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    padding: 24px; max-width: 1100px; margin-inline: auto;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 24px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 18px; margin-bottom: 18px;
+  }
+  .card h2 { font-size: 14px; margin: 0 0 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  button {
+    background: #262b36; color: var(--text); border: 1px solid var(--border);
+    border-radius: 7px; padding: 9px 14px; font-size: 13px; cursor: pointer;
+  }
+  button:hover:not(:disabled) { background: #2f3542; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: #0c1420; border-color: var(--accent); font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: #8ab8ff; }
+  button.danger { background: #3a1f22; color: var(--bad); border-color: #5a2a2e; }
+  button.danger:hover:not(:disabled) { background: #4a2428; }
+  #status { font-size: 13px; margin-left: 4px; }
+  #status.running { color: var(--accent); }
+  #status.done { color: var(--good); }
+  #status.error { color: var(--bad); }
+  #status.idle { color: var(--muted); }
+  pre#logs {
+    background: #0a0c10; border: 1px solid var(--border); border-radius: 8px;
+    padding: 12px; height: 240px; overflow-y: auto; font-size: 12px;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace; margin-top: 14px;
+    white-space: pre-wrap; color: #c8d3e0;
+  }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; margin-top: 12px; }
+  .tile { background: #1d212b; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; cursor: pointer; text-align: center; transition: border-color .15s; }
+  .tile:hover { border-color: var(--accent); }
+  .tile.selected { border-color: var(--good); }
+  .tile img { width: 100%; height: 110px; object-fit: cover; display: block; background: #0a0c10; }
+  .tile .meta { padding: 6px 8px; font-size: 11px; }
+  .tile .meta .n { color: var(--muted); }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  input[type=number] { background: #0a0c10; border: 1px solid var(--border); color: var(--text); border-radius: 7px; padding: 8px 10px; width: 120px; }
+  .results { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+  .ritem { width: 110px; text-align: center; font-size: 11px; }
+  .ritem img { width: 100%; height: 100px; object-fit: cover; border-radius: 6px; background: #0a0c10; }
+  .err { color: var(--bad); font-size: 12px; margin-top: 8px; }
+</style>
+</head>
+<body>
+  <h1>Fashion Intelligence — Demo Console</h1>
+  <div class="sub">Run the pipeline, watch it work, try the onboarding + recommend prototype. All against the public catalog, no behavioral data.</div>
+
+  <div class="card">
+    <h2>Pipeline</h2>
+    <div class="row">
+      <button id="btn-fetch">1. Fetch Dataset</button>
+      <button id="btn-embed">2. Embed Images (CLIP)</button>
+      <button id="btn-cluster">3. Cluster + Validate</button>
+      <button id="btn-full" class="primary">Run Full Pipeline</button>
+      <button id="btn-reset" class="danger">Reset</button>
+      <span id="status" class="idle">idle</span>
+    </div>
+    <div class="hint">Full pipeline: ~1 min fetch + ~3 min embed (CPU) + a few seconds to cluster. Steps run in order; each needs the previous one's output on disk.</div>
+    <pre id="logs">(no logs yet — run a step)</pre>
+  </div>
+
+  <div class="card">
+    <h2>Onboarding quiz — archetype tiles</h2>
+    <div class="row">
+      <button id="btn-load-archetypes">Load Archetypes</button>
+    </div>
+    <div id="archetypes-grid" class="grid"></div>
+    <div id="archetypes-err" class="err"></div>
+    <div id="onboard-results"></div>
+  </div>
+
+  <div class="card">
+    <h2>Recommend — "more like this"</h2>
+    <div class="row">
+      <input id="item-id" type="number" placeholder="item id">
+      <button id="btn-recommend">Find Similar</button>
+    </div>
+    <div id="recommend-err" class="err"></div>
+    <div id="recommend-results" class="results"></div>
+  </div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let pollTimer = null;
+let logCount = 0;
+
+function setStatus(text, cls) {
+  const el = $('status');
+  el.textContent = text;
+  el.className = cls;
+}
+
+function setButtonsDisabled(disabled) {
+  ['btn-fetch','btn-embed','btn-cluster','btn-full','btn-reset'].forEach(id => $(id).disabled = disabled);
+}
+
+async function runStep(step) {
+  setButtonsDisabled(true);
+  setStatus('running: ' + step, 'running');
+  logCount = 0;
+  $('logs').textContent = '';
+  const res = await fetch(`/demo/run?step=${step}`, { method: 'POST' });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    setStatus('error', 'error');
+    $('logs').textContent = 'Could not start: ' + (body.detail || res.statusText);
+    setButtonsDisabled(false);
+    return;
+  }
+  pollLogs();
+}
+
+function pollLogs() {
+  clearTimeout(pollTimer);
+  fetch(`/demo/logs?since=${logCount}`)
+    .then(r => r.json())
+    .then(data => {
+      if (data.logs.length) {
+        $('logs').textContent += data.logs.join('\n') + '\n';
+        $('logs').scrollTop = $('logs').scrollHeight;
+        logCount = data.total;
+      }
+      if (data.running) {
+        pollTimer = setTimeout(pollLogs, 1000);
+      } else {
+        setButtonsDisabled(false);
+        if (data.error) {
+          setStatus('error', 'error');
+        } else {
+          setStatus('done', 'done');
+          loadArchetypes(); // auto-refresh tiles once a run finishes successfully
+        }
+      }
+    });
+}
+
+$('btn-fetch').onclick = () => runStep('fetch');
+$('btn-embed').onclick = () => runStep('embed');
+$('btn-cluster').onclick = () => runStep('cluster');
+$('btn-full').onclick = () => runStep('full');
+
+$('btn-reset').onclick = async () => {
+  if (!confirm('Delete all generated images/embeddings/clusters? You will need to re-run the pipeline.')) return;
+  setButtonsDisabled(true);
+  const res = await fetch('/demo/reset', { method: 'POST' });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    alert('Reset failed: ' + (body.detail || res.statusText));
+  } else {
+    $('logs').textContent = '(reset — no logs yet)';
+    setStatus('idle', 'idle');
+    $('archetypes-grid').innerHTML = '';
+    $('onboard-results').innerHTML = '';
+    $('archetypes-err').textContent = '';
+  }
+  setButtonsDisabled(false);
+};
+
+async function loadArchetypes() {
+  $('archetypes-err').textContent = '';
+  const res = await fetch('/archetypes');
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    $('archetypes-err').textContent = body.detail || 'Failed to load archetypes.';
+    $('archetypes-grid').innerHTML = '';
+    return;
+  }
+  const archetypes = await res.json();
+  const grid = $('archetypes-grid');
+  grid.innerHTML = '';
+  Object.entries(archetypes)
+    .sort((a, b) => Number(a[0]) - Number(b[0]))
+    .forEach(([cid, a]) => {
+      const tile = document.createElement('div');
+      tile.className = 'tile';
+      tile.dataset.cid = cid;
+      const sampleId = a.sample_ids[0];
+      tile.innerHTML = `
+        <img src="/image/${sampleId}" alt="${a.label}">
+        <div class="meta"><div>${a.label}</div><div class="n">n=${a.size}</div></div>
+      `;
+      tile.onclick = () => selectArchetype(cid, tile);
+      grid.appendChild(tile);
+    });
+}
+
+async function selectArchetype(cid, tileEl) {
+  document.querySelectorAll('.tile.selected').forEach(t => t.classList.remove('selected'));
+  tileEl.classList.add('selected');
+  const res = await fetch(`/onboard/${cid}?k=6`);
+  const container = $('onboard-results');
+  if (!res.ok) {
+    container.innerHTML = '<div class="err">Could not load feed for this archetype.</div>';
+    return;
+  }
+  const items = await res.json();
+  container.innerHTML = `<div class="hint">Day-0 feed seeded from this archetype:</div><div class="results">${
+    items.map(it => `
+      <div class="ritem">
+        <img src="/image/${it.id}" alt="${it.productDisplayName}">
+        <div>${it.productDisplayName}</div>
+      </div>`).join('')
+  }</div>`;
+}
+
+$('btn-load-archetypes').onclick = loadArchetypes;
+
+$('btn-recommend').onclick = async () => {
+  const id = $('item-id').value;
+  $('recommend-err').textContent = '';
+  $('recommend-results').innerHTML = '';
+  if (!id) { $('recommend-err').textContent = 'Enter an item id.'; return; }
+  const res = await fetch(`/recommend/${id}?k=6`);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    $('recommend-err').textContent = body.detail || 'Not found.';
+    return;
+  }
+  const items = await res.json();
+  $('recommend-results').innerHTML = items.map(it => `
+    <div class="ritem">
+      <img src="/image/${it.id}" alt="${it.productDisplayName}">
+      <div>${it.productDisplayName}</div>
+    </div>`).join('');
+};
+
+// try loading archetypes on first paint, in case the pipeline already ran
+loadArchetypes();
+</script>
+</body>
+</html>
