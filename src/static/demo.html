@@ -89,15 +89,32 @@
     <div id="onboard-results"></div>
   </div>
 
-  <div class="card">
+  <div class="card" id="recommend-card">
     <h2>Recommend — "more like this"</h2>
     <div class="row">
       <input id="item-id" type="number" placeholder="item id">
       <button id="btn-recommend">Find Similar</button>
     </div>
-    <div class="hint">Item ids are the catalog's own product ids (5-6 digit numbers, e.g. 13486) — not the tile counts (n=...) above. Easiest way to get one: click any item's photo in the archetype feed below, or click a result here to chase "similar" recursively.</div>
+    <div class="hint">Item ids are the catalog's own product ids (5-6 digit numbers, e.g. 13486) — not the tile counts (n=...) above. Easiest way to get one: click any item's photo below, or in Browse Catalog.</div>
+    <div class="results" id="recommend-results"></div>
     <div id="recommend-err" class="err"></div>
-    <div id="recommend-results" class="results"></div>
+    <div class="row" id="recommend-more-row" style="margin-top:10px; display:none;">
+      <button id="btn-recommend-more">Load More</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Browse Catalog</h2>
+    <div class="row">
+      <select id="browse-cluster"><option value="">All archetypes</option></select>
+      <span id="browse-status" class="hint" style="margin-top:0;"></span>
+    </div>
+    <div class="hint">All 3,000 items, paginated — click any photo to find similar items. Good for experimenting beyond the 6-12 items the sections above show by default.</div>
+    <div id="browse-grid" class="grid"></div>
+    <div id="browse-err" class="err"></div>
+    <div class="row" style="margin-top:10px">
+      <button id="btn-browse-more">Load More</button>
+    </div>
   </div>
 
 <script>
@@ -173,6 +190,11 @@ $('btn-reset').onclick = async () => {
     $('archetypes-grid').innerHTML = '';
     $('onboard-results').innerHTML = '';
     $('archetypes-err').textContent = '';
+    $('browse-grid').innerHTML = '';
+    $('browse-cluster').innerHTML = '<option value="">All archetypes</option>';
+    $('browse-status').textContent = '';
+    $('browse-err').textContent = '';
+    browseOffset = 0;
   }
   setButtonsDisabled(false);
 };
@@ -189,6 +211,8 @@ async function loadArchetypes() {
   const archetypes = await res.json();
   const grid = $('archetypes-grid');
   grid.innerHTML = '';
+  const clusterSelect = $('browse-cluster');
+  clusterSelect.innerHTML = '<option value="">All archetypes</option>';
   Object.entries(archetypes)
     .sort((a, b) => Number(a[0]) - Number(b[0]))
     .forEach(([cid, a]) => {
@@ -202,7 +226,13 @@ async function loadArchetypes() {
       `;
       tile.onclick = () => selectArchetype(cid, tile);
       grid.appendChild(tile);
+
+      const opt = document.createElement('option');
+      opt.value = cid;
+      opt.textContent = `${a.label} (n=${a.size})`;
+      clusterSelect.appendChild(opt);
     });
+  browseLoad(true);
 }
 
 function resultItemHtml(it) {
@@ -216,14 +246,16 @@ function resultItemHtml(it) {
 
 function useAsQuery(id) {
   $('item-id').value = id;
-  $('btn-recommend').click();
-  document.querySelector('.card:last-of-type').scrollIntoView({ behavior: 'smooth' });
+  recommendK = 12;
+  renderRecommend(id, recommendK);
+  $('recommend-card').scrollIntoView({ behavior: 'smooth' });
 }
 
-async function selectArchetype(cid, tileEl) {
-  document.querySelectorAll('.tile.selected').forEach(t => t.classList.remove('selected'));
-  tileEl.classList.add('selected');
-  const res = await fetch(`/onboard/${cid}?k=6`);
+let onboardCid = null;
+let onboardK = 12;
+
+async function renderOnboard(cid, k) {
+  const res = await fetch(`/onboard/${cid}?k=${k}`);
   const container = $('onboard-results');
   if (!res.ok) {
     container.innerHTML = '<div class="err">Could not load feed for this archetype.</div>';
@@ -232,27 +264,95 @@ async function selectArchetype(cid, tileEl) {
   const items = await res.json();
   container.innerHTML = `<div class="hint">Day-0 feed seeded from this archetype (click an item to find more like it):</div><div class="results">${
     items.map(resultItemHtml).join('')
-  }</div>`;
+  }</div><div class="row" style="margin-top:10px"><button onclick="loadMoreOnboard()">Load More</button></div>`;
+}
+
+function loadMoreOnboard() {
+  onboardK += 12;
+  renderOnboard(onboardCid, onboardK);
+}
+
+function selectArchetype(cid, tileEl) {
+  document.querySelectorAll('.tile.selected').forEach(t => t.classList.remove('selected'));
+  tileEl.classList.add('selected');
+  onboardCid = cid;
+  onboardK = 12;
+  renderOnboard(cid, onboardK);
 }
 
 $('btn-load-archetypes').onclick = loadArchetypes;
 
-$('btn-recommend').onclick = async () => {
-  const id = $('item-id').value;
+let recommendK = 12;
+
+async function renderRecommend(id, k) {
   $('recommend-err').textContent = '';
-  $('recommend-results').innerHTML = '';
-  if (!id) { $('recommend-err').textContent = 'Enter an item id.'; return; }
-  const res = await fetch(`/recommend/${id}?k=6`);
+  const res = await fetch(`/recommend/${id}?k=${k}`);
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     $('recommend-err').textContent = body.detail || 'Not found.';
+    $('recommend-results').innerHTML = '';
+    $('recommend-more-row').style.display = 'none';
     return;
   }
   const items = await res.json();
   $('recommend-results').innerHTML = items.map(resultItemHtml).join('');
+  $('recommend-more-row').style.display = 'flex';
+}
+
+$('btn-recommend').onclick = () => {
+  const id = $('item-id').value;
+  if (!id) {
+    $('recommend-err').textContent = 'Enter an item id.';
+    $('recommend-results').innerHTML = '';
+    $('recommend-more-row').style.display = 'none';
+    return;
+  }
+  recommendK = 12;
+  renderRecommend(id, recommendK);
 };
 
-// try loading archetypes on first paint, in case the pipeline already ran
+$('btn-recommend-more').onclick = () => {
+  recommendK += 12;
+  renderRecommend($('item-id').value, recommendK);
+};
+
+// --- Browse Catalog: paginated, so you aren't limited to the 6-12 items onboard/recommend show by default ---
+let browseOffset = 0;
+const BROWSE_PAGE = 60;
+
+function browseItemHtml(it) {
+  return `
+    <div class="tile" onclick="useAsQuery(${it.id})" title="Click to find items similar to this one">
+      <img src="/image/${it.id}" alt="${it.productDisplayName}">
+      <div class="meta"><div>${it.productDisplayName}</div><div class="n">id: ${it.id}</div></div>
+    </div>`;
+}
+
+async function browseLoad(reset) {
+  if (reset) {
+    browseOffset = 0;
+    $('browse-grid').innerHTML = '';
+    $('browse-err').textContent = '';
+  }
+  const cluster = $('browse-cluster').value;
+  const url = `/items?offset=${browseOffset}&limit=${BROWSE_PAGE}` + (cluster !== '' ? `&cluster=${cluster}` : '');
+  const res = await fetch(url);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    $('browse-err').textContent = body.detail || 'Failed to load.';
+    return;
+  }
+  const data = await res.json();
+  $('browse-grid').insertAdjacentHTML('beforeend', data.items.map(browseItemHtml).join(''));
+  browseOffset += data.items.length;
+  $('browse-status').textContent = `Showing ${browseOffset} of ${data.total} items.`;
+  $('btn-browse-more').disabled = browseOffset >= data.total;
+}
+
+$('browse-cluster').onchange = () => browseLoad(true);
+$('btn-browse-more').onclick = () => browseLoad(false);
+
+// try loading archetypes (and the catalog browser) on first paint, in case the pipeline already ran
 loadArchetypes();
 </script>
 </body>

@@ -183,6 +183,28 @@ def get_archetypes():
     return _state["archetypes"]
 
 
+@app.get("/items")
+def list_items(offset: int = 0, limit: int = 60, cluster: int | None = None):
+    """Paginated browse over the whole catalog, optionally filtered to one
+    archetype -- so the UI isn't limited to the 6-12 items onboard/recommend
+    return at a time."""
+    try:
+        _ensure_loaded()
+    except FileNotFoundError as e:
+        raise HTTPException(400, str(e))
+    df = _state["df"]
+    if cluster is not None:
+        df = df[df["cluster"] == cluster]
+    total = len(df)
+    page = df.iloc[offset: offset + limit]
+    return {
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "items": page[["id", "productDisplayName", "baseColour", "articleType", "cluster"]].to_dict(orient="records"),
+    }
+
+
 @app.get("/onboard/{cluster_id}")
 def onboard(cluster_id: int, k: int = 6):
     try:
