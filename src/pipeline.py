@@ -6,7 +6,6 @@ ponytail: style-archetype count (N_CLUSTERS) and sample size (N_ITEMS) are fixed
 constants, not tuned via elbow/silhouette search. Good enough for a Day-0
 exploration; revisit with a proper k-sweep before shipping to production.
 """
-import io
 import json
 from pathlib import Path
 
