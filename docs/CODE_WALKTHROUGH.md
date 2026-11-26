@@ -112,21 +112,25 @@ def fetch_dataset(n_items: int = N_ITEMS) -> pd.DataFrame:
 - `.reset_index(drop=True)` — after dropping rows, pandas' row numbers (the "index") would have gaps (0, 1, 3, 4...). This renumbers them cleanly (0, 1, 2, 3...) — important because later code indexes into the embeddings array by row position, and gaps would misalign everything (see the schema note in LLD.md).
 - Saves to disk as a **Parquet** file — a binary, compressed, typed table format (like CSV but faster to read/write and preserves data types), and returns the DataFrame so the caller can keep using it without re-reading from disk.
 
-### Lines 63–70 — `embed_images`
+### Lines 63–73 — `embed_images`
 
 ```python
 def embed_images(df: pd.DataFrame) -> np.ndarray:
     model = SentenceTransformer("clip-ViT-B-32")
-    images = [Image.open(ROOT / p) for p in df["image_path"]]
+    images = []
+    for p in df["image_path"]:
+        with Image.open(ROOT / p) as img:
+            images.append(img.convert("RGB"))
     embeddings = model.encode(images, batch_size=64, show_progress_bar=True, convert_to_numpy=True)
     return embeddings
 ```
 - `SentenceTransformer("clip-ViT-B-32")` — downloads (first time only, then caches) and loads the pretrained CLIP model. One line, because `sentence-transformers` wraps all the preprocessing (resizing, normalizing pixel values) CLIP needs internally.
-- `[Image.open(...) for p in df["image_path"]]` — a list comprehension: open every saved thumbnail, in the *same row order* as `df`. This order match is what keeps embeddings row-aligned with the metadata later.
+- The loop (not a one-line list comprehension, on purpose): `Image.open()` is **lazy** — it opens a file handle and keeps it open, without reading the actual pixel data, until something forces a decode. The original version of this code was `images = [Image.open(ROOT / p) for p in df["image_path"]]`, which opens all 3,000 files *simultaneously* and keeps every handle open — past the OS's per-process open-file limit, it crashes with `OSError: [Errno 24] Too many open files`. The fix: open one file inside a `with` block, call `.convert("RGB")` (which forces PIL to actually decode the pixels into a new, file-independent `Image` object), *then* let the `with` block close that file handle before moving to the next one. At any moment, at most one file is open.
+- `[Image.open(...) for p in df["image_path"]]` → now a loop, still processed in the *same row order* as `df`. This order match is what keeps embeddings row-aligned with the metadata later.
 - `model.encode(...)` — the actual embedding step. `batch_size=64` processes 64 images at a time (faster than one-by-one, gentler on memory than all 3,000 at once). `show_progress_bar=True` just prints a progress bar to the terminal. `convert_to_numpy=True` returns a plain numpy array instead of the library's internal tensor format, which is easier for the rest of the code (which only knows numpy/pandas) to work with.
 - Returns a `(3000, 512)` array: 3,000 rows (one per item), 512 numbers per row.
 
-### Lines 73–77 — `cluster_embeddings`
+### Lines 76–80 — `cluster_embeddings`
 
 ```python
 def cluster_embeddings(embeddings: np.ndarray, k: int = N_CLUSTERS):
@@ -140,7 +144,7 @@ def cluster_embeddings(embeddings: np.ndarray, k: int = N_CLUSTERS):
 - `silhouette_score(embeddings, labels)` — one number summarizing how well-separated the clusters are overall (explained conceptually in LLD.md / the plain-language answer above).
 - Returns all three: the labels (what you actually need downstream), the fitted model object `km` (returned for completeness/debuggability, not used elsewhere in this codebase), and the silhouette score.
 
-### Lines 80–101 — `name_archetypes`
+### Lines 83–104 — `name_archetypes`
 
 ```python
 def name_archetypes(df: pd.DataFrame, labels: np.ndarray) -> dict:
@@ -178,7 +182,7 @@ def name_archetypes(df: pd.DataFrame, labels: np.ndarray) -> dict:
 - Build the human-readable record for this cluster: a label like `"Casual Black Shirts"` (built from the three most-common tags, `.title()` capitalizes each word), how many items are in it, each dominant tag individually (for later analysis), and the IDs of 6 example items (`.head(6)` = first six rows, `.tolist()` turns the pandas column into a plain Python list so it can be saved as JSON later — pandas/numpy types don't serialize to JSON directly).
 - `int(c)` / `int(len(sub))` — explicit conversion from numpy's integer types to plain Python `int`. This matters because numpy integers *also* don't serialize to JSON cleanly; skipping this would crash `json.dump` later in `save_artifacts`.
 
-### Lines 104–115 — `purity_against`
+### Lines 107–118 — `purity_against`
 
 ```python
 def purity_against(df: pd.DataFrame, labels: np.ndarray, attr: str) -> float:
@@ -195,7 +199,7 @@ def purity_against(df: pd.DataFrame, labels: np.ndarray, attr: str) -> float:
 - For each cluster: find the dominant value of `attr` (same `.mode()` trick as above), then `(sub[attr] == mode_val).sum()` — a boolean comparison across the whole column, summed (`True` counts as 1) — counts how many rows in this cluster actually have that dominant value.
 - Accumulate `correct` (rows matching their own cluster's dominant value) and `total` (all rows) across every cluster, then return the overall fraction. This is the purity number: "what fraction of all items are the 'typical' value for their cluster, on an attribute the clustering never saw."
 
-### Lines 118–132 — `save_artifacts` / `load_artifacts`
+### Lines 121–135 — `save_artifacts` / `load_artifacts`
 
 ```python
 def save_artifacts(df, embeddings, labels, archetypes):
@@ -220,7 +224,7 @@ def load_artifacts():
 ```
 - The exact mirror image of `save_artifacts` — reload all three files, pull the two named arrays back out of the `.npz`, and hand back the same four values any caller (the notebook, `api.py`) needs to pick up exactly where the pipeline left off, with zero recomputation.
 
-### Lines 135–146 — `recommend_similar`
+### Lines 138–149 — `recommend_similar`
 
 ```python
 def recommend_similar(item_id: int, df: pd.DataFrame, embeddings: np.ndarray, k: int = 6):
@@ -251,7 +255,7 @@ def recommend_similar(item_id: int, df: pd.DataFrame, embeddings: np.ndarray, k:
 - `order[order != idx][:k]` — remove the query item itself from its own results (it would always be the single most "similar" item to itself, which is useless), then keep only the top `k`.
 - `df.iloc[order][...]` — pull those rows out of the DataFrame by position, selecting only the columns worth returning to a caller (not every raw column).
 
-### Lines 149–161 — `onboard_pick`
+### Lines 152–164 — `onboard_pick`
 
 ```python
 def onboard_pick(cluster_id: int, df: pd.DataFrame, embeddings: np.ndarray, k: int = 6):
@@ -274,7 +278,7 @@ def onboard_pick(cluster_id: int, df: pd.DataFrame, embeddings: np.ndarray, k: i
 - Exactly the same cosine-similarity-then-sort pattern as `recommend_similar`, except the comparison is against the cluster's centroid instead of one specific item, and it's restricted to `sub_idx` (only items already in this cluster — no point recommending an item that doesn't belong to the archetype the user picked).
 - `df.loc[order]` (not `.iloc`) — because `sub_idx` already holds the real pandas index labels (from `.index.to_numpy()` above), not plain positions, so `.loc` (label-based lookup) is the correct one here, versus `.iloc` (position-based) in `recommend_similar`. Small but easy-to-get-wrong distinction in pandas — worth knowing cold for an interview.
 
-### Lines 164–187 — `plot_umap`
+### Lines 167–190 — `plot_umap`
 
 ```python
 def plot_umap(embeddings, df, archetypes, save_path=None):
@@ -313,7 +317,7 @@ def plot_umap(embeddings, df, archetypes, save_path=None):
 - Labeling. `bbox_to_anchor=(1.02, 1)` pushes the legend just outside the right edge of the plot so it doesn't cover any data points (12 legend entries would otherwise overlap the scatter itself).
 - `fig.savefig(..., dpi=150, bbox_inches="tight")` only runs if a `save_path` was given — this is how `outputs/umap_clusters.png` gets written when the script runs standalone, but the notebook can call the same function and just display the figure inline without saving a duplicate file.
 
-### Lines 190–209 — the `__main__` block
+### Lines 193–211 — the `__main__` block
 
 ```python
 if __name__ == "__main__":

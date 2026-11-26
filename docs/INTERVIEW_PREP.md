@@ -263,3 +263,31 @@ range.
   add a minimal test suite — right now there's zero automated test coverage;
   (4) swap the linear-scan similarity search for a real ANN index so the
   demo also proves out the production path, not just the offline numbers.
+
+---
+
+## Theme 7: "Tell me about a bug you ran into"
+
+### Q, if asked for a concrete debugging story
+- **The bug**: `embed_images` originally built its image list as
+  `[Image.open(ROOT / p) for p in df["image_path"]]` — a one-line list
+  comprehension. At 3,000 items, this crashed with `OSError: [Errno 24] Too
+  many open files`.
+- **Why it happened**: `PIL.Image.open()` is lazy — it opens a file handle
+  immediately but doesn't read the actual pixel data (or close the handle)
+  until something forces a decode. The list comprehension opened all 3,000
+  files *before* `model.encode()` ever touched any of them, holding every
+  file descriptor open simultaneously — well past the OS's default per-
+  process limit.
+- **The fix**: loop over the paths one at a time, open each inside a `with`
+  block, call `.convert("RGB")` (which forces PIL to decode the pixels into a
+  new, file-independent object), and let the `with` block close that file
+  before moving to the next. At most one file descriptor open at any moment.
+- **Why this answer is worth having ready**: it's a real example of (1)
+  understanding *why* an error happened, not just making it go away (raising
+  the OS's file-descriptor limit would have "fixed" the symptom without
+  touching the actual resource leak), and (2) a concrete case of lazy
+  evaluation (`Image.open` not reading data until needed) causing a resource
+  problem that only shows up at scale — the same code worked fine in early
+  testing with a handful of images and only broke once run against the full
+  3,000-item batch.

@@ -65,7 +65,10 @@ def embed_images(df: pd.DataFrame) -> np.ndarray:
     tagged attributes -- that's the point: structure CLIP finds unsupervised is the
     signal we don't already have in the metadata columns."""
     model = SentenceTransformer("clip-ViT-B-32")
-    images = [Image.open(ROOT / p) for p in df["image_path"]]
+    images = []
+    for p in df["image_path"]:
+        with Image.open(ROOT / p) as img:
+            images.append(img.convert("RGB"))  # forces pixel data to load before the file handle closes
     embeddings = model.encode(images, batch_size=64, show_progress_bar=True, convert_to_numpy=True)
     return embeddings
 
